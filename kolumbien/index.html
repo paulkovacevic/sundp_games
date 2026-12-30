@@ -152,16 +152,19 @@ try { best = parseFloat(localStorage.getItem('kolumbien_best')) || null; } catch
 function buildLevel() {
   ledges = [{ x: 0, w: WORLD_W, y: 0, ground: true }];
   fruitsArr = [];
-  let cx = 210, y = 0;
+  let cx = 210, y = 0, prevW = 100;
   for (let i = 1; i <= N_LEDGES; i++) {
     const prevY = y, prevCx = cx;
-    y -= rnd(76, 88);
-    cx = clamp(cx + rnd(-125, 125), 70, WORLD_W - 70);
-    const w = rnd(96, 140);
+    y -= rnd(88, 100);                                   // weiter auseinander (maximal 100, damit auch mueden Spielern der Sprung gelingt)
+    const w = rnd(72, 104);
+    const maxDx = (prevW + w) / 2 + 40;                  // Luecke zwischen den Kanten hoechstens 40
+    let dx = rnd(35, maxDx) * (Math.random() < 0.5 ? -1 : 1);
+    let ncx = cx + dx; if (ncx < 55 || ncx > WORLD_W - 55) ncx = cx - dx;
+    cx = clamp(ncx, 55, WORLD_W - 55); prevW = w;
     const x = clamp(cx - w / 2, 4, WORLD_W - w - 4);
     const L = { x, w, y, id: i };
     ledges.push(L);
-    if (Math.random() < 0.55) {
+    if (Math.random() < 0.4) {
       const w2 = rnd(56, 96);
       const side = cx < WORLD_W / 2 ? 1 : -1;
       const x2 = clamp(cx + side * rnd(140, 190) - w2 / 2, 4, WORLD_W - w2 - 4);
@@ -193,7 +196,7 @@ function startGame() { reset(); setState('play'); }
 /* =====================================================================
    Update
    ===================================================================== */
-const waterSpeed = () => Math.min(100, 40 + 1.2 * timeT);
+const waterSpeed = () => Math.min(130, 54 + 1.7 * timeT);
 
 function burst(x, y, n, col) {
   for (let i = 0; i < n; i++) {
@@ -215,7 +218,7 @@ function update(dt) {
     // ---- Sara ----
     const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     const kf = clamp(kraft / 60, 0, 1);
-    let sm = 0.72 + 0.53 * kf; const jm = 0.92 + 0.2 * kf;
+    let sm = 0.72 + 0.53 * kf; const jm = 0.95 + 0.17 * kf;
     if (wy < p.y) sm *= 0.65;                          // nasse Fuesse
     p.x = clamp(p.x + dir * SPEED * sm * dt, 14, WORLD_W - 14);
     if (dir) { p.face = dir; p.walk += dt * (p.on ? 1 : 0.35); }
