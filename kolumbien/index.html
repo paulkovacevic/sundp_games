@@ -196,7 +196,7 @@ function startGame() { reset(); setState('play'); }
 /* =====================================================================
    Update
    ===================================================================== */
-const waterSpeed = () => Math.min(130, 54 + 1.7 * timeT);
+const waterSpeed = () => Math.min(180, 72 + 2.5 * timeT);
 
 function burst(x, y, n, col) {
   for (let i = 0; i < n; i++) {
