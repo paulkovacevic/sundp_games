@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1d130d">
+<title>Andreas will reden</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #1d130d; overflow: hidden;
+    overscroll-behavior: none; touch-action: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+'use strict';
+
+/* =====================================================================
+   TEXTE – hier kannst du alles anpassen
+   ===================================================================== */
+const FRAGEN = [
+  'Und was machst du eigentlich beruflich?',
+  'Wann gibt\u2019s Enkerl?',
+  'Wie viel verdienst du so?',
+  'Wie ernst ist das mit euch?',
+  'Hast du eigentlich Ersparnisse?',
+  'Was sind deine Absichten?',
+  'Kannst du wenigstens Reifen wechseln?',
+  'Wer zahlt eigentlich die Hochzeit?',
+  'Magst du Schnaps? Hab ich selber gebrannt!',
+  'Was sagen deine Eltern dazu?',
+  'Schnarchst du?',
+  'St\u00f6rt dich mein Oberk\u00f6rper? Ich find ihn super.',
+  'Hast du einen Bausparvertrag?',
+  'Kannst du kochen?',
+  'Wo siehst du dich in f\u00fcnf Jahren?',
+  'Rauchst du?',
+  'Was h\u00e4ltst du von meiner Tochter? Ehrlich!',
+  'Willst du ein Bier? Oder zwei?'
+];
+const REAKTIONEN = ['\u00c4hm \u2026', 'Haha, ja \u2026', 'Also \u2026', 'Joa \u2026', 'Ehrlich gesagt \u2026', 'Hm!', 'Na ja \u2026'];
+const FREUNDIN_SATZ = 'ICH HAB IHM EXTRA GESAGT ER SOLL NICHT UNTEN SEIN!';
+const ANDREAS_SATZ = '\u201eIch wollt doch nur Hallo sagen!\u201c';
+
+/* =====================================================================
+   Welt
+   ===================================================================== */
+let H = 640;                         // logische Hoehe (waechst auf schmalen Handys mit)
+const MIN_VIEW_W = 420;              // so viel Welt ist mindestens in der Breite sichtbar
+let W = 420;
+const FLOOR = 700, UP = 420;         // Hoehe Erdgeschoss / Obergeschoss (y nach unten)
+const HOUSE_W = 1180;
+const X0 = 640, X1 = 960, NSTEPS = 14;
+const SW = (X1 - X0) / NSTEPS, SH = (FLOOR - UP) / NSTEPS;
+const GF_X = 1095, GOAL_X = 1000;
+const MAX_EMB = 100, EMB_PER_HIT = 20;
+
+function groundY(x) {
+  if (x < X0) return FLOOR;
+  if (x >= X1) return UP;
+  const i = Math.floor((x - X0) / SW);
+  return FLOOR - (i + 1) * SH;
+}
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* =====================================================================
+   Canvas
+   ===================================================================== */
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  cv.width = Math.round(innerWidth * dpr);
+  cv.height = Math.round(innerHeight * dpr);
+}
+addEventListener('resize', resize);
+resize();
+
+/* =====================================================================
+   Eingabe
+   ===================================================================== */
+const input = { left: false, right: false };
+let jumpBuf = 0;
+const pointers = new Map();
+const keys = new Set();
+
+function toLogical(e) {
+  const k = cv.height / H;
+  const dpr = cv.width / innerWidth;
+  return { x: e.clientX * dpr / k, y: e.clientY * dpr / k };
+}
+function buttons() {
+  return [
+    { n: 'left',  x: 58,  y: H - 70, r: 40 },
+    { n: 'right', x: 150, y: H - 70, r: 40 }
+  ];
+}
+function hitButton(l) {
+  for (const b of buttons()) {
+    if (Math.hypot(l.x - b.x, l.y - b.y) < b.r + 18) return b.n;
+  }
+  if (l.x > W * 0.42) return 'jump';        // rechte Bildschirmhaelfte = springen
+  return null;
+}
+function recalcInput() {
+  const vals = [...pointers.values()];
+  input.left  = vals.includes('left')  || keys.has('ArrowLeft')  || keys.has('a');
+  input.right = vals.includes('right') || keys.has('ArrowRight') || keys.has('d');
+}
+function tapAdvance() {
+  if (state === 'title' && stateT > 0.3) startGame();
+  else if (state === 'lose' && stateT > 0.8) startGame();
+  else if (state === 'win' && stateT > 2.8) startGame();
+}
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+  if (state === 'play') {
+    const n = hitButton(toLogical(e));
+    pointers.set(e.pointerId, n);
+    if (n === 'jump') jumpBuf = 0.14;
+    recalcInput();
+  } else {
+    tapAdvance();
+  }
+});
+cv.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  const n = hitButton(toLogical(e));
+  const old = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, n);
+  if (n === 'jump' && old !== 'jump') jumpBuf = 0.14;
+  recalcInput();
+});
+const release = e => { pointers.delete(e.pointerId); recalcInput(); };
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if ([' ', 'ArrowUp', 'w', 'Enter'].includes(k)) {
+    if (state === 'play') { if (!keys.has(k)) jumpBuf = 0.14; } else tapAdvance();
+    e.preventDefault();
+  }
+  if (['ArrowLeft', 'ArrowRight', 'a', 'd'].includes(k)) e.preventDefault();
+  keys.add(k); recalcInput();
+});
+addEventListener('keyup', e => {
+  keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key); recalcInput();
+});
+addEventListener('blur', () => { keys.clear(); pointers.clear(); recalcInput(); });
+
+/* =====================================================================
+   Spielzustand
+   ===================================================================== */
+let state = 'title', stateT = 0;
+let p, A, bubbles, floats, parts;
+let spawnT, emb, hits, timeT, shakeT, camX = 0, camY = 0, best = null, bag = [], clock = 0;
+try { best = parseFloat(localStorage.getItem('andreas_best')) || null; } catch (_) {}
+
+function reset() {
+  p = { x: 70, y: FLOOR, vy: 0, onGround: true, face: 1, walk: 0, so: 0, hitCd: 0, ride: null, feetPrev: FLOOR };
+  A = { x: 330, face: 1, windup: 0, walk: 0 };
+  bubbles = []; floats = []; parts = [];
+  spawnT = 1.4; emb = 0; hits = 0; timeT = 0; shakeT = 0; jumpBuf = 0;
+  camX = 0; camY = FLOOR - H * 0.78;
+}
+function setState(s) { state = s; stateT = 0; }
+function startGame() { reset(); setState('play'); }
+
+function nextQuestion() {
+  if (!bag.length) { bag = FRAGEN.slice().sort(() => Math.random() - 0.5); }
+  return bag.pop();
+}
+
+/* =====================================================================
+   Sprechblasen-Geschosse
+   ===================================================================== */
+const BFONT = 'bold 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+function wrap(text, maxW, font) {
+  ctx.font = font;
+  const words = text.split(' '); const lines = []; let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function launch() {
+  const prog = clamp((p.x - 70) / 900, 0, 1);
+  const dir = p.x >= A.x ? 1 : -1;
+  const mx = A.x + dir * 22, my = FLOOR - 119;
+  const low = Math.random() < 0.5;
+  const ty = p.y + (low ? -14 : -112);
+  let dx = p.x - mx; const dy = ty - my;
+  if (Math.abs(dx) < 50) dx = dir * 50;
+  const L = Math.hypot(dx, dy) || 1;
+  const speed = lerp(125, 190, prog);
+  const lines = wrap(nextQuestion(), 108, BFONT);
+  let tw = 0; for (const l of lines) tw = Math.max(tw, ctx.measureText(l).width);
+  bubbles.push({
+    x: mx, y: my, vx: dx / L * speed, vy: dy / L * speed,
+    w: tw + 18, h: lines.length * 14 + 10, lines, age: 0,
+    wob: rnd(0, 6), amp: prog > 0.3 ? lerp(0, 11, (prog - 0.3) / 0.7) : 0
+  });
+}
+const bubY = b => b.y + Math.sin(b.age * 5 + b.wob) * b.amp;
+
+function burst(x, y, n, col) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, Math.PI * 2), s = rnd(40, 160);
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, t: 0, life: rnd(0.4, 0.8), col, r: rnd(2, 4.5) });
+  }
+}
+
+/* =====================================================================
+   Update
+   ===================================================================== */
+function update(dt) {
+  clock += dt; stateT += dt;
+  if (shakeT > 0) shakeT -= dt;
+
+  for (const f of floats) { f.t += dt; f.y -= 26 * dt; }
+  floats = floats.filter(f => f.t < 1.5);
+  for (const q of parts) { q.t += dt; q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 500 * dt; }
+  parts = parts.filter(q => q.t < q.life);
+
+  if (state === 'title') { A.face = 1; return; }
+
+  // ---------- Spieler ----------
+  if (state === 'play') {
+    timeT += dt;
+    const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const onSt = p.x > X0 && p.x < X1;
+    const sp = 128 * (onSt && p.onGround ? 0.78 : 1);
+    p.x = clamp(p.x + dir * sp * dt, 16, HOUSE_W - 16);
+    if (dir) { p.face = dir; p.walk += dt * (p.onGround ? 1 : 0.3); }
+    jumpBuf -= dt;
+    if (jumpBuf > 0 && p.onGround) { p.vy = -540; p.onGround = false; p.ride = null; jumpBuf = 0; }
+    stepPlayer(dt);
+    if (p.hitCd > 0) p.hitCd -= dt;
+  } else {
+    stepPlayer(dt);
+    if (state === 'win' && p.x < 1040) { p.x += 70 * dt; p.face = 1; p.walk += dt; }
+  }
+  p.so -= p.so * Math.min(1, dt * 16);
+
+  // ---------- Andreas ----------
+  if (state === 'play') {
+    const tx = clamp(p.x, 250, 600), d = tx - A.x;
+    if (Math.abs(d) > 50) { A.x += Math.sign(d) * 34 * dt; A.walk += dt; }
+    A.face = p.x >= A.x ? 1 : -1;
+    spawnT -= dt;
+    if (spawnT <= 0 && A.windup <= 0) A.windup = 0.42;
+    if (A.windup > 0) {
+      A.windup -= dt;
+      if (A.windup <= 0) {
+        launch();
+        const prog = clamp((p.x - 70) / 900, 0, 1);
+        spawnT = lerp(1.9, 1.0, prog) + rnd(0, 0.45);
+      }
+    }
+  } else {
+    A.windup = 0;
+  }
+
+  // ---------- Geschosse ----------
+  for (const b of bubbles) { b.x += b.vx * dt; b.y += b.vy * dt; b.age += dt; }
+  bubbles = bubbles.filter(b => b.age < 8 && b.x > -250 && b.x < HOUSE_W + 250 && b.y < FLOOR + 120 && b.y > UP - 450);
+  // ---------- Auf Sprechblasen landen (kein Schaden) ----------
+  if (p.ride) {
+    const b = p.ride;
+    if (Math.abs(p.x - b.x) > b.w / 2 + 5) { p.ride = null; p.onGround = false; }
+    else {
+      p.y = bubY(b) - b.h / 2; p.vy = 0;
+      const g = groundY(p.x);
+      if (p.y > g) { p.y = g; p.ride = null; }
+    }
+  } else if (state === 'play' && !p.onGround && p.vy >= 0) {
+    for (const b of bubbles) {
+      const top = bubY(b) - b.h / 2;
+      if (Math.abs(p.x - b.x) < b.w / 2 + 5 && p.y >= top - 2 && p.feetPrev <= top + 8) {
+        p.ride = b; p.y = top; p.vy = 0; p.onGround = true;
+        burst(p.x, p.y, 6, '#ffffff');
+        floats.push({ x: p.x, y: p.y - 100, txt: 'Hopp!', t: 0 });
+        break;
+      }
+    }
+  }
+  if (state === 'play' && p.hitCd <= 0) {
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i], by = bubY(b);
+      if (b === p.ride) continue;
+      if (Math.abs(b.x - p.x) < b.w * 0.36 + 9 &&
+          by + b.h * 0.36 > p.y - 86 && by - b.h * 0.36 < p.y - 2) {
+        onHit(b); bubbles.splice(i, 1); break;
+      }
+    }
+  }
+  if (state !== 'play') bubbles = bubbles.filter(b => b.age < 2.5);
+
+  // ---------- Sieg ----------
+  if (state === 'play' && p.x >= GOAL_X && p.onGround) {
+    setState('win');
+    bubbles = [];
+    if (!best || timeT < best) { best = timeT; try { localStorage.setItem('andreas_best', String(best)); } catch (_) {} }
+  }
+
+  // ---------- Kamera ----------
+  const tcx = p.x - W * 0.38;
+  const tcy = (p.y + p.so) - H * (state === 'win' ? 0.36 : 0.78);
+  const maxX = HOUSE_W - W;
+  const tx2 = W >= HOUSE_W ? (HOUSE_W - W) / 2 : clamp(tcx, 0, maxX);
+  camX += (tx2 - camX) * Math.min(1, dt * 6);
+  camY += (tcy - camY) * Math.min(1, dt * 5);
+}
+
+function stepPlayer(dt) {
+  if (p.ride && !bubbles.includes(p.ride)) { p.ride = null; p.onGround = false; }
+  p.feetPrev = p.y;
+  if (p.ride) { p.vy = 0; p.x = clamp(p.x + p.ride.vx * dt, 16, HOUSE_W - 16); return; }   // auf Sprechblase: wird mitgetragen
+  const prevY = p.y, was = p.onGround;
+  if (p.onGround) {
+    const g = groundY(p.x);
+    if (g > p.y + 0.5) p.onGround = false;     // Stufe nach unten -> faellt
+    else p.y = g;
+  }
+  if (!p.onGround) {
+    p.vy += 1500 * dt;
+    p.y += p.vy * dt;
+    const g = groundY(p.x);
+    if (p.vy >= 0 && p.y >= g) { p.y = g; p.vy = 0; p.onGround = true; }
+  }
+  if (was && p.onGround) p.so -= (p.y - prevY);   // Stufen weich ausgleichen
+}
+
+function onHit(b) {
+  emb += EMB_PER_HIT; hits++;
+  p.hitCd = 1.2; shakeT = 0.28;
+  floats.push({ x: p.x, y: p.y - 100, txt: REAKTIONEN[Math.floor(Math.random() * REAKTIONEN.length)], t: 0 });
+  burst(b.x, bubY(b), 12, '#ffffff');
+  burst(p.x, p.y - 60, 8, '#ff7a6b');
+  if (navigator.vibrate) { try { navigator.vibrate(45); } catch (_) {} }
+  if (emb >= MAX_EMB) { setState('lose'); }
+}
+
+/* =====================================================================
+   Zeichen-Helfer
+   ===================================================================== */
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function fillRR(x, y, w, h, r, col) { ctx.fillStyle = col; rr(x, y, w, h, r); ctx.fill(); }
+function ell(x, y, rx, ry, col) {
+  ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+}
+function line(x1, y1, x2, y2, w, col) {
+  ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+function limb(x1, y1, x2, y2, x3, y3, w, col) {
+  ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3); ctx.stroke();
+}
+function hex(c) { return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]; }
+function mix(a, b, t) {
+  const A_ = hex(a), B_ = hex(b);
+  return 'rgb(' + A_.map((v, i) => Math.round(lerp(v, B_[i], t))).join(',') + ')';
+}
+function textCentered(t, x, y, font, col, stroke) {
+  ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (stroke) { ctx.lineWidth = 4; ctx.strokeStyle = stroke; ctx.lineJoin = 'round'; ctx.strokeText(t, x, y); }
+  ctx.fillStyle = col; ctx.fillText(t, x, y);
+}
+function wrappedCentered(t, x, y, maxW, lh, font, col, stroke) {
+  const lines = wrap(t, maxW, font);
+  lines.forEach((l, i) => textCentered(l, x, y + i * lh, font, col, stroke));
+  return lines.length * lh;
+}
+function speechBubble(cx, cy, w, h, lines, font, tailDir, bg, fg, border, lh) {
+  ctx.save();
+  ctx.fillStyle = bg; ctx.strokeStyle = border; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
+  rr(cx - w / 2, cy - h / 2, w, h, 10); ctx.fill(); ctx.stroke();
+  if (tailDir) {
+    const bx = cx + tailDir * (w / 2);
+    ctx.beginPath();
+    ctx.moveTo(bx - tailDir * 2, cy - 5); ctx.lineTo(bx + tailDir * 11, cy + 4); ctx.lineTo(bx - tailDir * 2, cy + 7);
+    ctx.closePath(); ctx.fillStyle = bg; ctx.fill(); ctx.stroke();
+    ctx.fillRect(0, 0, 0, 0);
+    ctx.strokeStyle = bg; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(bx - tailDir * 2, cy - 4); ctx.lineTo(bx - tailDir * 2, cy + 6); ctx.stroke();
+  }
+  ctx.fillStyle = fg; ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const top = cy - (lines.length - 1) * lh / 2;
+  lines.forEach((l, i) => ctx.fillText(l, cx, top + i * lh));
+  ctx.restore();
+}
+
+/* =====================================================================
+   Foto-Koepfe (img/*.png, freigestellt als Aufkleber)
+   ===================================================================== */
+const IMG = {};
+['andreas', 'freundin', 'spieler'].forEach(n => {
+  const o = { im: new Image(), ok: false };
+  o.im.onload = () => { o.ok = true; };
+  o.im.src = 'img/' + n + '.png';
+  IMG[n] = o;
+});
+function photoHead(n, cx, cy, w, tint) {
+  const o = IMG[n], h = w * o.im.naturalHeight / o.im.naturalWidth;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(o.im, cx - w / 2, cy - h / 2, w, h);
+  if (tint > 0) {
+    ctx.fillStyle = 'rgba(235,55,45,' + tint + ')';
+    ctx.beginPath(); ctx.ellipse(cx, cy, w / 2 * 0.93, h / 2 * 0.93, 0, 0, 7); ctx.fill();
+  }
+  return h;
+}
+
+/* =====================================================================
+   Figuren
+   ===================================================================== */
+function drawPlayer(x, y, face, walk, air, blush, t) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(face, 1);
+  const sw = air ? 0 : Math.sin(walk * 14);
+  const skin = mix('#f1c7a0', '#e8483c', clamp(blush, 0, 1) * 0.85);
+  // Beine
+  if (air) {
+    limb(-4, -26, -9, -16, -11, -6, 8, '#2f4b7c'); limb(4, -26, 10, -14, 7, -5, 8, '#2f4b7c');
+    ell(-9, -3, 7, 3.6, '#f4f4f4'); ell(9, -2, 7, 3.6, '#f4f4f4');
+  } else {
+    line(-4, -26, -4 + sw * 8, -5, 8, '#2f4b7c'); line(4, -26, 4 - sw * 8, -5, 8, '#2f4b7c');
+    ell(-4 + sw * 8 + 2, -3, 7, 3.6, '#f4f4f4'); ell(4 - sw * 8 + 2, -3, 7, 3.6, '#f4f4f4');
+  }
+  // Arme (hinten)
+  const as = air ? -1.2 : sw * 7;
+  line(-9, -48, -10 - as * 0.4, -30 + (air ? -14 : 0), 6, skin);
+  // Oberkoerper
+  fillRR(-11, -54, 22, 30, 7, '#d2c4aa');
+  ctx.strokeStyle = 'rgba(120,100,75,.55)'; ctx.lineWidth = 1.3; ctx.beginPath();
+  for (let cy = -46; cy < -27; cy += 6) { ctx.moveTo(-8, cy); ctx.quadraticCurveTo(-3, cy - 3, 0, cy); ctx.quadraticCurveTo(3, cy + 3, 8, cy); }
+  ctx.stroke();
+  fillRR(-7, -56, 14, 5, 2.5, '#c2b296');
+  // Arm (vorne)
+  line(9, -48, 11 + as * 0.4, -30 + (air ? -16 : 0), 6, skin);
+  if (IMG.spieler.ok) {
+    photoHead('spieler', 0, -63.5, 34, clamp(blush, 0, 1) * 0.5);
+  } else {
+  // Kopf
+  ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(0, -66, 13.5, 0, Math.PI * 2); ctx.fill();
+  // Haare
+  ctx.fillStyle = '#261913'; ctx.beginPath(); ctx.arc(0, -74.5, 14.4, Math.PI, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(4, -86, 10, 5, 0.15, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-12.5, -71, 2.6, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.ellipse(12.5, -71, 2.6, 5, 0, 0, Math.PI * 2); ctx.fill();
+  // Bartstoppeln + Schnurrbart
+  ctx.fillStyle = 'rgba(38,25,19,.5)'; ctx.beginPath(); ctx.arc(0, -66, 13.5, 0.5, Math.PI - 0.5); ctx.closePath(); ctx.fill();
+  ell(0, -62, 5.5, 1.5, '#261913');
+  // Augen
+  const big = 2.6 + blush * 0.9;
+  ell(-5, -65, big, big + 0.6, '#fff'); ell(5, -65, big, big + 0.6, '#fff');
+  ell(-4, -65, 1.6, 1.8, '#3a2416'); ell(6, -65, 1.6, 1.8, '#3a2416');
+  // Brauen
+  const brw = blush > 0.4 ? -2 : 0;
+  line(-10, -71 + brw, -2, -70.2, 2.2, '#1f140f'); line(2, -70.2, 10, -71 + brw, 2.2, '#1f140f');
+  // Wangen
+  ctx.fillStyle = 'rgba(255,60,60,' + (0.2 + blush * 0.5) + ')';
+  ctx.beginPath(); ctx.arc(-8, -60, 3.4, 0, 7); ctx.fill(); ctx.beginPath(); ctx.arc(8, -60, 3.4, 0, 7); ctx.fill();
+  // Mund
+  ctx.strokeStyle = '#7a2e2e'; ctx.lineWidth = 1.8; ctx.lineCap = 'round'; ctx.beginPath();
+  if (blush < 0.35) { ctx.arc(1, -60.5, 4, 0.15, Math.PI - 0.15); }
+  else if (blush < 0.7) { ctx.moveTo(-3, -57.5); ctx.lineTo(4, -57.5); }
+  else { ctx.moveTo(-5, -56); for (let i = 0; i <= 4; i++) ctx.lineTo(-5 + i * 2.6, -56 + (i % 2 ? -1.8 : 0.4)); }
+  ctx.stroke();
+  }
+  // Schweiss
+  if (blush > 0.35) {
+    const o = (t * 1.6) % 1;
+    ctx.fillStyle = 'rgba(120,200,255,' + (1 - o) + ')';
+    ctx.beginPath(); ctx.ellipse(21, -80 + o * 10, 2.2, 3.4, 0, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawAndreas(x, y, face, t, windup, walk) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(face * 0.85, 0.85);
+  const skin = '#dba37b', skinD = '#c48a63';
+  const bob = Math.sin(t * 2.2) * 1.3;
+  const step = Math.sin(walk * 7) * 3;
+  const u = windup > 0 ? 1 - windup / 0.42 : 0;
+
+  // Fernerer Arm (Haende in die Hueften)
+  limb(-27, -118, -48, -98, -33, -74, 11, skinD);
+  // Pantoffeln
+  ell(-14 + step, -4, 13, 6.5, '#8b2f2f'); ell(14 - step, -4, 13, 6.5, '#8b2f2f');
+  // Waden
+  fillRR(-19 + step * 0.4, -36, 12, 32, 5, skin); fillRR(7 - step * 0.4, -36, 12, 32, 5, skin);
+  // Hose
+  fillRR(-25, -72, 23, 42, 8, '#8c919a'); fillRR(2, -72, 23, 42, 8, '#8c919a');
+  fillRR(-25, -72, 50, 14, 6, '#7a7f88');
+  // Bauch + Brust
+  ell(0, -86 + bob * 0.4, 31, 24, skin);
+  ell(0, -110 + bob * 0.3, 29, 25, skin);
+  ctx.strokeStyle = skinD; ctx.lineWidth = 1.6; ctx.beginPath();      // Bauchfalte / Nabel
+  ctx.arc(0, -76 + bob * 0.4, 3, 0.2, Math.PI - 0.2); ctx.stroke();
+  // Brust
+  ell(-11, -113, 2, 2, '#c98763'); ell(11, -113, 2, 2, '#c98763');
+  ctx.strokeStyle = '#4a3a30'; ctx.lineWidth = 1.5; ctx.beginPath();
+  for (let i = -1; i <= 1; i++) { ctx.moveTo(i * 5 - 2, -104); ctx.quadraticCurveTo(i * 5, -108, i * 5 + 2, -104); }
+  ctx.stroke();
+
+  // Vorderer Arm: Haende in die Hueften -> hochreissen -> werfen
+  const idleE = [48, -98], idleH = [33, -74], upE = [52, -138], upH = [44, -170], thrE = [58, -124], thrH = [76, -128];
+  let e, h;
+  if (u <= 0) { e = idleE; h = idleH; }
+  else if (u < 0.75) { const k = u / 0.75; e = [lerp(idleE[0], upE[0], k), lerp(idleE[1], upE[1], k)]; h = [lerp(idleH[0], upH[0], k), lerp(idleH[1], upH[1], k)]; }
+  else { const k = (u - 0.75) / 0.25; e = [lerp(upE[0], thrE[0], k), lerp(upE[1], thrE[1], k)]; h = [lerp(upH[0], thrH[0], k), lerp(upH[1], thrH[1], k)]; }
+  limb(27, -118, e[0], e[1], h[0], h[1], 11, skin);
+  ell(h[0], h[1], 6.5, 6.5, skin);
+  if (u <= 0) ell(-33, -74, 6.5, 6.5, skinD);
+
+  if (IMG.andreas.ok) {
+    const hh = photoHead('andreas', 0, -146 + bob, 50, 0);
+    if (u > 0) ell(-3, -146 + bob + hh * 0.2, 7, 2.5 + 5 * Math.sin(u * Math.PI), '#5d1a1a');
+  } else {
+  // Kopf (nach Foto: kurze dunkle Haare mit grauen Schlaefen, hohe Stirn, glatt rasiert, abstehende Ohren)
+  const hy = -148 + bob;
+  const hair = '#4a3a30', gray = '#9a948c';
+  ell(-20, hy + 1, 6, 8.5, skinD); ell(20, hy + 1, 6, 8.5, skinD);
+  ctx.strokeStyle = '#b57b55'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(-20, hy + 1, 3, 0, 6.3); ctx.moveTo(23, hy + 1); ctx.arc(20, hy + 1, 3, 0, 6.3); ctx.stroke();
+  ctx.fillStyle = skin; ctx.beginPath(); ctx.ellipse(0, hy, 19.5, 23.5, 0, 0, Math.PI * 2); ctx.fill();
+  // Haare (am Kopf abgeschnitten)
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(0, hy, 20, 24, 0, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = hair; ctx.beginPath();
+  ctx.moveTo(-26, hy - 32); ctx.lineTo(26, hy - 32); ctx.lineTo(26, hy - 1); ctx.lineTo(17, hy - 1); ctx.lineTo(16, hy - 9);
+  ctx.quadraticCurveTo(9, hy - 16, 1, hy - 13.5); ctx.quadraticCurveTo(-8, hy - 17, -16, hy - 9); ctx.lineTo(-17, hy - 1); ctx.lineTo(-26, hy - 1);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = gray; ell(-18, hy - 7, 3.6, 7, gray); ell(18, hy - 7, 3.6, 7, gray);
+  ctx.strokeStyle = gray; ctx.lineWidth = 1.2; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let i = -3; i <= 3; i++) { ctx.moveTo(i * 5, hy - 22); ctx.quadraticCurveTo(i * 5 + 2, hy - 18, i * 5 + 4, hy - 15); }
+  ctx.stroke();
+  ctx.restore();
+  ell(0, hy - 21, 15, 3.4, hair);                       // Haarvolumen oben
+  // Stirnfalten
+  ctx.strokeStyle = 'rgba(150,95,65,.55)'; ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.moveTo(-9, hy - 10); ctx.quadraticCurveTo(0, hy - 12, 9, hy - 10); ctx.moveTo(-6, hy - 7.5); ctx.quadraticCurveTo(0, hy - 9, 6, hy - 7.5); ctx.stroke();
+  // Augen (gruengrau, leicht zusammengekniffen) + Lachfaeltchen
+  const squint = u > 0 ? 0.8 : 1;
+  ell(-8, hy - 1, 4.2, 3.4 * squint, '#fff'); ell(8, hy - 1, 4.2, 3.4 * squint, '#fff');
+  ell(-7.5, hy - 1, 2.2, 2.2 * squint, '#6f8a5a'); ell(8.5, hy - 1, 2.2, 2.2 * squint, '#6f8a5a');
+  ell(-7.5, hy - 1, 1, 1 * squint, '#1c1c1c'); ell(8.5, hy - 1, 1, 1 * squint, '#1c1c1c');
+  line(-13, hy - 7 - (u > 0 ? 2 : 0), -3, hy - 5.5, 1.9, hair); line(3, hy - 5.5, 13, hy - 7 - (u > 0 ? 2 : 0), 1.9, hair);
+  ctx.strokeStyle = 'rgba(150,95,65,.7)'; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(-14, hy - 1); ctx.lineTo(-17, hy - 3); ctx.moveTo(-14, hy + 1); ctx.lineTo(-17, hy + 1.5);
+  ctx.moveTo(14, hy - 1); ctx.lineTo(17, hy - 3); ctx.moveTo(14, hy + 1); ctx.lineTo(17, hy + 1.5); ctx.stroke();
+  // Nase (gerade, deutlich)
+  ctx.strokeStyle = '#c48a63'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-1, hy - 2); ctx.quadraticCurveTo(-3, hy + 6, 0, hy + 7); ctx.stroke();
+  ell(2, hy + 8.5, 5, 3.2, '#cf9170');
+  // Lachlinien
+  ctx.strokeStyle = 'rgba(150,95,65,.6)'; ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.moveTo(-10, hy + 6); ctx.quadraticCurveTo(-12, hy + 11, -9, hy + 15); ctx.moveTo(12, hy + 6); ctx.quadraticCurveTo(14, hy + 11, 11, hy + 15); ctx.stroke();
+  // Mund: schiefes Laecheln, beim Fragen offen
+  if (u > 0) { ell(1, hy + 15, 5.5, 2.5 + 5 * Math.sin(u * Math.PI), '#6d1f1f'); }
+  else { ctx.strokeStyle = '#8a4a3a'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-6, hy + 15); ctx.quadraticCurveTo(1, hy + 18.5, 8, hy + 14); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+
+function drawGirlfriend(x, y, t, shouting) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(-1, 1);
+  const skin = '#f3cfae';
+  const bob = Math.sin(t * 9) * (shouting ? 1.3 : 0.3);
+  // Pferdeschwanz (hinten)
+  ctx.fillStyle = '#dcc07c'; ctx.beginPath();
+  ctx.moveTo(-9, -80 + bob); ctx.quadraticCurveTo(-30, -78 + bob, -24, -50 + bob); ctx.quadraticCurveTo(-18, -66 + bob, -9, -66 + bob); ctx.fill();
+  // Beine + Schuhe
+  line(-4, -28, -4, -5, 8, '#3a3f58'); line(4, -28, 4, -5, 8, '#3a3f58');
+  ell(-3, -3, 7, 3.6, '#c0392b'); ell(5, -3, 7, 3.6, '#c0392b');
+  // Rock/Top
+  fillRR(-11, -56, 22, 32, 8, '#8e2c46');
+  // Arme in die Hueften
+  limb(-9, -50, -21, -40, -10, -31, 5.5, skin); limb(9, -50, 21, -40, 10, -31, 5.5, skin);
+  if (IMG.freundin.ok) {
+    ctx.fillStyle = '#dcc07c';                       // blonde Haare um das Foto
+    ell(0, -87 + bob, 17, 9, '#dcc07c'); ell(-16, -72 + bob, 4.5, 14, '#dcc07c'); ell(16, -72 + bob, 4.5, 14, '#dcc07c');
+    ctx.save(); ctx.scale(-1, 1);                    // Foto nicht spiegeln
+    const gh = photoHead('freundin', 0, -66 + bob, 36, 0);
+    if (shouting) ell(-1, -66 + bob + gh * 0.17, 5, 2.5 + Math.abs(Math.sin(t * 11)) * 4, '#5d1a1a');
+    ctx.restore();
+  } else {
+  // Kopf
+  ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(0, -68 + bob, 14, 0, 7); ctx.fill();
+  ctx.fillStyle = '#dcc07c'; ctx.beginPath(); ctx.arc(0, -70 + bob, 14.6, Math.PI * 0.98, Math.PI * 2.02); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-6, -76 + bob, 6, 9, 0.5, 0, 7); ctx.fill();
+  // Augen / Brauen (wuetend)
+  ell(-5, -67 + bob, 3.1, 3.4, '#fff'); ell(5, -67 + bob, 3.1, 3.4, '#fff');
+  ell(-5, -66.5 + bob, 1.6, 1.8, '#4a2e1c'); ell(5, -66.5 + bob, 1.6, 1.8, '#4a2e1c');
+  line(-10, -75 + bob, -2, -71 + bob, 2, '#9a7a45'); line(10, -75 + bob, 2, -71 + bob, 2, '#9a7a45');
+  // Sommersprossen + lose Straehnen
+  ctx.fillStyle = 'rgba(160,100,60,.6)';
+  for (const [fx, fy] of [[-8,-62],[-5,-60.5],[-10,-65],[8,-62],[5,-60.5],[10,-65],[0,-63]]) { ctx.beginPath(); ctx.arc(fx, fy + bob, 0.8, 0, 7); ctx.fill(); }
+  ctx.strokeStyle = '#dcc07c'; ctx.lineWidth = 1.4; ctx.lineCap = 'round'; ctx.beginPath();
+  ctx.moveTo(-3, -82 + bob); ctx.quadraticCurveTo(-8, -90 + bob, -2, -92 + bob); ctx.moveTo(4, -82 + bob); ctx.quadraticCurveTo(10, -88 + bob, 6, -92 + bob); ctx.stroke();
+  // Mund
+  if (shouting) ell(0, -59 + bob, 4.4, 3 + Math.abs(Math.sin(t * 11)) * 2.5, '#6d1f1f');
+  else line(-4, -59, 4, -57, 1.8, '#7a2e2e');
+  }
+  // Zornes-Ader
+  ctx.strokeStyle = '#d02a2a'; ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.moveTo(8, -82 + bob); ctx.lineTo(12, -82 + bob); ctx.moveTo(10, -84 + bob); ctx.lineTo(10, -80 + bob); ctx.stroke();
+  ctx.restore();
+  if (shouting) {
+    for (let i = 0; i < 3; i++) {
+      const o = ((t * 1.1 + i * 0.33) % 1);
+      ctx.fillStyle = 'rgba(255,255,255,' + (0.7 * (1 - o)) + ')';
+      ctx.beginPath(); ctx.arc(x - 18 - i * 3, y - 90 - o * 28, 3 + o * 4, 0, 7); ctx.fill();
+    }
+  }
+}
+
+/* =====================================================================
+   Haus
+   ===================================================================== */
+function stripes(x, y, w, h, col, gap) {
+  ctx.fillStyle = col;
+  for (let sx = x; sx < x + w; sx += gap) ctx.fillRect(sx, y, gap / 3, h);
+}
+function frame(x, y, w, h, inner) {
+  fillRR(x - 5, y - 5, w + 10, h + 10, 3, '#5b3b22');
+  fillRR(x, y, w, h, 1, inner);
+}
+function drawHouse() {
+  const L = -600, R = HOUSE_W + 600;
+  // Dach / Rand
+  ctx.fillStyle = '#35210f'; ctx.fillRect(0, UP - 300, HOUSE_W, 44);
+  ctx.fillStyle = '#4a2f1a'; ctx.fillRect(-14, UP - 262, HOUSE_W + 28, 8);
+  // Obergeschoss-Wand
+  ctx.fillStyle = '#c3d3d6'; ctx.fillRect(0, UP - 256, HOUSE_W, 256);
+  stripes(0, UP - 256, HOUSE_W, 256, '#b4c6cb', 36);
+  ctx.fillStyle = '#f2ede2'; ctx.fillRect(0, UP - 16, HOUSE_W, 16);
+  // Erdgeschoss-Wand
+  const gTop = UP + 20;
+  ctx.fillStyle = '#e3d2a8'; ctx.fillRect(0, gTop, HOUSE_W, FLOOR - gTop);
+  stripes(0, gTop, HOUSE_W, FLOOR - gTop, '#d8c598', 32);
+  ctx.fillStyle = '#8a6a48'; ctx.fillRect(0, FLOOR - 70, HOUSE_W, 70);
+  ctx.fillStyle = '#6f5237'; ctx.fillRect(0, FLOOR - 74, HOUSE_W, 6);
+  for (let x = 20; x < HOUSE_W; x += 70) { ctx.strokeStyle = 'rgba(0,0,0,.12)'; ctx.lineWidth = 2; ctx.strokeRect(x, FLOOR - 62, 52, 46); }
+
+  // Bilder / Deko Erdgeschoss
+  frame(205, FLOOR - 205, 54, 66, '#d8e6c8');                 // Landschaft
+  ell(232, FLOOR - 160, 12, 12, '#f2d46b'); ctx.fillStyle = '#6a9a58'; ctx.fillRect(210, FLOOR - 154, 44, 15);
+  frame(300, FLOOR - 195, 48, 58, '#f1e2c8');                 // Familienbild
+  ell(318, FLOOR - 170, 7, 8, '#f1c7a0'); ell(334, FLOOR - 170, 7, 8, '#e9b48c'); ctx.fillStyle = '#6b6b6b'; ctx.fillRect(312, FLOOR - 162, 28, 18);
+  // Geweih
+  ctx.strokeStyle = '#efe6d2'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(470, FLOOR - 168); ctx.quadraticCurveTo(440, FLOOR - 190, 438, FLOOR - 224); ctx.moveTo(446, FLOOR - 198); ctx.lineTo(426, FLOOR - 206);
+  ctx.moveTo(490, FLOOR - 168); ctx.quadraticCurveTo(520, FLOOR - 190, 522, FLOOR - 224); ctx.moveTo(514, FLOOR - 198); ctx.lineTo(534, FLOOR - 206); ctx.stroke();
+  fillRR(462, FLOOR - 172, 36, 30, 10, '#8a6a48');
+  // Uhr
+  ell(570, FLOOR - 200, 17, 17, '#f6f1e4'); ctx.strokeStyle = '#5b3b22'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(570, FLOOR - 200, 17, 0, 7); ctx.stroke();
+  line(570, FLOOR - 200, 570, FLOOR - 212, 2, '#222'); line(570, FLOOR - 200, 579, FLOOR - 196, 2, '#222');
+  // Garderobe / Tuer
+  fillRR(-4, FLOOR - 178, 60, 178, 4, '#5b3b22');
+  fillRR(2, FLOOR - 172, 48, 172, 2, '#223049');
+  ell(26, FLOOR - 142, 8, 8, '#f4e9a8');
+  fillRR(2, FLOOR - 6, 52, 6, 2, '#7a2e2e');
+  fillRR(84, FLOOR - 150, 6, 150, 2, '#5b3b22');                     // Garderobenstaender
+  ell(86, FLOOR - 148, 10, 4, '#5b3b22');
+  fillRR(70, FLOOR - 138, 20, 50, 6, '#3a5f8a'); fillRR(88, FLOOR - 128, 18, 44, 6, '#8a3a3a');
+  // Pflanze
+  fillRR(598, FLOOR - 34, 26, 34, 5, '#a8552f');
+  for (let i = -2; i <= 2; i++) { ctx.fillStyle = '#3f8a46'; ctx.beginPath(); ctx.ellipse(611 + i * 9, FLOOR - 52 - Math.abs(i) * -4, 6, 20, i * 0.4, 0, 7); ctx.fill(); }
+
+  // Boden Erdgeschoss
+  ctx.fillStyle = '#6a4529'; ctx.fillRect(L, FLOOR, R - L, 600);
+  ctx.fillStyle = '#7a5233'; ctx.fillRect(L, FLOOR, R - L, 10);
+  ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.lineWidth = 2;
+  for (let y = FLOOR + 40; y < FLOOR + 400; y += 40) { ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(R, y); ctx.stroke(); }
+  for (let y = FLOOR + 10, r = 0; y < FLOOR + 400; y += 40, r++) for (let x = L + (r % 2) * 60; x < R; x += 120) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 30); ctx.stroke(); }
+  // Teppich
+  fillRR(220, FLOOR + 6, 300, 18, 8, '#9a3b3b'); fillRR(230, FLOOR + 10, 280, 10, 5, '#c85a4a');
+
+  // Zwischendecke
+  ctx.fillStyle = '#4a3020'; ctx.fillRect(0, UP, X0, 20);
+  ctx.fillStyle = '#5a3c27'; ctx.fillRect(X1 - SW, UP, HOUSE_W - X1 + SW, 20);
+  ctx.fillStyle = '#7a5233'; ctx.fillRect(0, UP, X0, 4); ctx.fillRect(X1 - SW, UP, HOUSE_W - X1 + SW, 4);
+
+  // Obergeschoss-Deko
+  frame(1000, UP - 196, 46, 70, '#9fc7e8'); ctx.strokeStyle = '#f2ede2'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(1023, UP - 196); ctx.lineTo(1023, UP - 126); ctx.moveTo(1000, UP - 161); ctx.lineTo(1046, UP - 161); ctx.stroke();
+  ell(1035, UP - 180, 5, 5, '#fff7c2');
+  frame(760, UP - 190, 50, 62, '#f1e2c8'); ell(785, UP - 160, 11, 11, '#d9364a');
+  frame(880, UP - 180, 44, 52, '#d8e6c8');
+  fillRR(1128, UP - 40, 28, 40, 5, '#a8552f');
+  for (let i = -2; i <= 2; i++) { ctx.fillStyle = '#3f8a46'; ctx.beginPath(); ctx.ellipse(1142 + i * 8, UP - 58 + Math.abs(i) * 4, 5, 18, i * 0.4, 0, 7); ctx.fill(); }
+  fillRR(210, UP - 70, 200, 70, 6, '#b86a6a');               // Bett oben (links, teils sichtbar)
+  fillRR(210, UP - 90, 20, 90, 4, '#7a4a2a');
+
+  // Treppe
+  const stairCol = '#9a6b44', stairTop = '#c99a68', riser = '#7b5436';
+  for (let i = 0; i < NSTEPS; i++) {
+    const sx = X0 + i * SW, top = FLOOR - (i + 1) * SH;
+    ctx.fillStyle = riser; ctx.fillRect(sx, top, SW + 0.6, FLOOR - top);
+    ctx.fillStyle = stairCol; ctx.fillRect(sx, top, SW + 0.6, 5);
+    ctx.fillStyle = stairTop; ctx.fillRect(sx, top, SW + 0.6, 2.5);
+    ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fillRect(sx + SW - 2, top + 5, 2, SH - 5);
+  }
+  // Treppenverkleidung unten
+  ctx.fillStyle = 'rgba(0,0,0,.22)';
+  ctx.beginPath(); ctx.moveTo(X0, FLOOR); ctx.lineTo(X0, FLOOR - SH); ctx.lineTo(X1 - SW, UP); ctx.lineTo(X1 - SW, FLOOR); ctx.closePath(); ctx.fill();
+  // Gelaender
+  ctx.strokeStyle = '#4b2f1c'; ctx.lineWidth = 2.5;
+  for (let i = 0; i < NSTEPS; i += 2) {
+    const sx = X0 + i * SW + SW * 0.5, top = FLOOR - (i + 1) * SH;
+    ctx.beginPath(); ctx.moveTo(sx, top); ctx.lineTo(sx, top - 88); ctx.stroke();
+  }
+  ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.strokeStyle = '#4b2f1c';
+  ctx.beginPath(); ctx.moveTo(X0 - 10, FLOOR - SH - 92); ctx.lineTo(X1 - SW * 0.5, UP - 92); ctx.lineTo(X1 + 40, UP - 92); ctx.stroke();
+  ell(X0 - 10, FLOOR - SH - 92, 7, 7, '#4b2f1c');
+}
+
+/* =====================================================================
+   HUD / Overlays
+   ===================================================================== */
+function drawHUD() {
+  const bw = Math.min(W - 100, 230), bx = 16, by = 16;
+  ctx.font = 'bold 11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#fff'; ctx.fillText('PEINLICHKEIT', bx, by - 2);
+  fillRR(bx, by + 14, bw, 16, 8, 'rgba(0,0,0,.55)');
+  const f = clamp(emb / MAX_EMB, 0, 1);
+  if (f > 0) fillRR(bx + 2, by + 16, Math.max(12, (bw - 4) * f), 12, 6, mix('#4fd06a', '#ff3b30', f));
+  ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 1.5; rr(bx, by + 14, bw, 16, 8); ctx.stroke();
+  ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText(timeT.toFixed(1) + ' s', W - 16, by);
+}
+function drawControls() {
+  if (state !== 'play') return;
+  for (const b of buttons()) {
+    const on = (b.n === 'left' && input.left) || (b.n === 'right' && input.right);
+    ctx.fillStyle = on ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.22)';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.beginPath();
+    const d = b.n === 'left' ? -1 : 1;
+    ctx.moveTo(b.x + d * 13, b.y); ctx.lineTo(b.x - d * 9, b.y - 14); ctx.lineTo(b.x - d * 9, b.y + 14); ctx.closePath(); ctx.fill();
+  }
+  const jx = W - 70, jy = H - 82;
+  ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath(); ctx.arc(jx, jy, 48, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2.5; ctx.stroke();
+  textCentered('HOCH', jx, jy - 5, 'bold 17px system-ui, sans-serif', 'rgba(255,255,255,.92)');
+  textCentered('rechts tippen', jx, jy + 14, '10px system-ui, sans-serif', 'rgba(255,255,255,.75)');
+}
+function dim(a) { ctx.fillStyle = 'rgba(20,10,5,' + a + ')'; ctx.fillRect(0, -1000, W, 3000); }
+function drawOverlay() {
+  ctx.save(); ctx.translate(0, (H - 640) / 2);
+  const cx = W / 2, blink = Math.sin(clock * 5) > -0.2;
+  if (state === 'title') {
+    dim(0.74);
+    textCentered('ANDREAS', cx, 120, 'bold 46px system-ui, sans-serif', '#ffd24a', '#3a2108');
+    textCentered('WILL REDEN', cx, 168, 'bold 34px system-ui, sans-serif', '#ffffff', '#3a2108');
+    let h = wrappedCentered('Erster Besuch bei den Eltern deiner Freundin. Ihr Vater Andreas steht im Flur \u2013 ohne T-Shirt, daf\u00fcr mit vielen Fragen.', cx, 235, W - 56, 21, '16px system-ui, sans-serif', '#f3e7d4');
+    wrappedCentered('Komm die Treppe rauf, ohne dass dich seine Fragen treffen!', cx, 235 + h + 14, W - 56, 21, 'bold 16px system-ui, sans-serif', '#ffd24a');
+    wrappedCentered('\u25c0 \u25b6 zum Gehen \u00b7 rechte Bildschirmh\u00e4lfte tippen = springen', cx, 440, W - 56, 18, '13px system-ui, sans-serif', '#cdbfa8');
+    wrappedCentered('Tipp: Auf der Oberseite einer Sprechblase kannst du landen \u2013 das tut nicht weh.', cx, 468, W - 56, 17, '13px system-ui, sans-serif', '#cdbfa8');
+    if (best) textCentered('Bestzeit: ' + best.toFixed(1) + ' s', cx, 508, 'bold 14px system-ui, sans-serif', '#cdbfa8');
+    if (blink) textCentered('TIPPEN ZUM STARTEN', cx, 540, 'bold 20px system-ui, sans-serif', '#fff', '#3a2108');
+  } else if (state === 'lose') {
+    dim(0.62 * Math.min(1, stateT * 2));
+    if (stateT > 0.3) {
+      textCentered('ZU PEINLICH!', cx, 190, 'bold 38px system-ui, sans-serif', '#ff6b5a', '#3a2108');
+      wrappedCentered('Du bist im Boden versunken.', cx, 238, W - 60, 22, '17px system-ui, sans-serif', '#f3e7d4');
+      wrappedCentered('Andreas: \u201eNa, bleib doch noch auf ein Bier!\u201c', cx, 290, W - 60, 22, 'italic 16px system-ui, sans-serif', '#ffd24a');
+      if (stateT > 0.8 && blink) textCentered('TIPPEN F\u00dcR NOCHMAL', cx, 380, 'bold 20px system-ui, sans-serif', '#fff', '#3a2108');
+    }
+  } else if (state === 'win' && stateT > 2.8) {
+    const a = Math.min(1, (stateT - 2.8) * 2);
+    const top = Math.round(H * 0.5) - (H - 640) / 2;
+    const cw = Math.min(W - 36, 340);
+    ctx.globalAlpha = a;
+    fillRR(cx - cw / 2, top, cw, 214, 18, 'rgba(25,14,8,.9)');
+    textCentered('GESCHAFFT!', cx, top + 34, 'bold 30px system-ui, sans-serif', '#7dff9a', '#143a1d');
+    textCentered('Peinlichkeit: ' + Math.round(emb / MAX_EMB * 100) + ' %  \u00b7  Treffer: ' + hits, cx, top + 72, 'bold 15px system-ui, sans-serif', '#f3e7d4');
+    textCentered('Zeit: ' + timeT.toFixed(1) + ' s' + (best ? '  \u00b7  Bestzeit: ' + best.toFixed(1) + ' s' : ''), cx, top + 96, '14px system-ui, sans-serif', '#cdbfa8');
+    wrappedCentered('Andreas (unten): ' + ANDREAS_SATZ, cx, top + 130, cw - 40, 18, 'italic 14px system-ui, sans-serif', '#ffd24a');
+    if (blink) textCentered('TIPPEN F\u00dcR NOCHMAL', cx, top + 186, 'bold 17px system-ui, sans-serif', '#fff');
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+/* =====================================================================
+   Zeichnen
+   ===================================================================== */
+function draw() {
+  H = Math.max(640, MIN_VIEW_W * cv.height / cv.width);
+  const k = cv.height / H;
+  W = cv.width / k;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.fillStyle = '#1d130d'; ctx.fillRect(0, 0, W, H);
+
+  let sx = 0, sy = 0;
+  if (shakeT > 0) { sx = rnd(-5, 5); sy = rnd(-4, 4); }
+  ctx.save();
+  ctx.translate(-Math.round(camX) + sx, -Math.round(camY) + sy);
+  drawHouse();
+
+  // Andreas + Namensschild
+  drawAndreas(A.x, FLOOR, A.face, clock, A.windup, A.walk);
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  const tagW = ctx.measureText('ANDREAS').width + 14;
+  fillRR(A.x - tagW / 2, FLOOR - 188, tagW, 18, 9, 'rgba(0,0,0,.55)');
+  textCentered('ANDREAS', A.x, FLOOR - 179, 'bold 11px system-ui, sans-serif', '#ffd24a');
+
+  // Freundin
+  drawGirlfriend(GF_X, UP, clock, state === 'win');
+  if (state === 'win') {
+    const lines = wrap(FREUNDIN_SATZ, 150, 'bold 14px system-ui, sans-serif');
+    const f = Math.min(1, stateT * 3);
+    ctx.save(); ctx.translate(GF_X - 40, UP - 118); ctx.scale(f, f);
+    speechBubble(0, -lines.length * 9, 172, lines.length * 18 + 14, lines, 'bold 14px system-ui, sans-serif', 0, '#fff7f0', '#b01818', '#b01818', 18);
+    ctx.restore();
+  }
+
+  // Spieler
+  const blush = emb / MAX_EMB;
+  if (!(p.hitCd > 0 && Math.floor(p.hitCd * 14) % 2 === 0)) {
+    ctx.save();
+    if (state === 'lose') { ctx.beginPath(); ctx.rect(p.x - 40, p.y - 120, 80, 120 - Math.min(60, stateT * 40)); ctx.clip(); }
+    drawPlayer(p.x, p.y + p.so + (state === 'lose' ? Math.min(60, stateT * 40) : 0), p.face, p.walk, !p.onGround, blush, clock);
+    ctx.restore();
+  }
+
+  // Fragen
+  for (const b of bubbles) {
+    const by = bubY(b), td = b.vx > 0 ? -1 : 1;
+    speechBubble(b.x, by, b.w, b.h, b.lines, BFONT, td, '#ffffff', '#2a1a10', '#2a1a10', 14);
+  }
+  // Reaktionen
+  for (const f of floats) {
+    ctx.globalAlpha = clamp(1.5 - f.t, 0, 1);
+    textCentered(f.txt, f.x, f.y, 'bold 17px system-ui, sans-serif', '#fff', '#c0392b');
+    ctx.globalAlpha = 1;
+  }
+  for (const q of parts) {
+    ctx.globalAlpha = clamp(1 - q.t / q.life, 0, 1); ctx.fillStyle = q.col;
+    ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  if (state === 'play' || state === 'win') drawHUD();
+  drawControls();
+  drawOverlay();
+}
+
+/* =====================================================================
+   Loop
+   ===================================================================== */
+reset();
+let last = performance.now();
+function frameLoop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+
+// zum Testen von aussen (z. B. per Konsole)
+window.__game = { get state() { return state; }, get p() { return p; }, get emb() { return emb; }, get bubbles() { return bubbles; }, get ride() { return p.ride; }, start: startGame,
+  sim(sec, inp) { Object.assign(input, inp || {}); for (let t = 0; t < sec; t += 1 / 60) update(1 / 60); draw(); } };
+})();
+</script>
+</body>
+</html>
